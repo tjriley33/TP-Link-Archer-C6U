@@ -5,7 +5,7 @@ from collections.abc import Callable
 from logging import Logger
 from tplinkrouterc6u.common.helper import get_ip, get_mac, get_value
 from tplinkrouterc6u.common.package_enum import Connection
-from tplinkrouterc6u.common.dataclass import Firmware, Status, Device, IPv4Status, LTEStatus
+from tplinkrouterc6u.common.dataclass import Firmware, Status, Device, DecoNode, IPv4Status, LTEStatus
 from tplinkrouterc6u.client_abstract import AbstractRouter
 from tplinkrouterc6u.client.c6u import TplinkEncryption
 
@@ -197,6 +197,81 @@ class TPLinkDecoClient(TplinkEncryption, AbstractRouter):
             status.isp_name = self._decode_name(profile)
 
         return status
+
+    def get_decos(self) -> list[DecoNode]:
+        """Return all Deco nodes in the mesh as DecoNode objects.
+
+        Caches the raw device_list on self.devices so get_firmware()
+        can reuse it without re-fetching.
+        """
+        raw = self.request('admin/device?form=device_list',
+                           dumps({"operation": "read"})).get('device_list', [])
+        self.devices = raw
+        nodes: list[DecoNode] = []
+        for item in raw:
+            sig = item.get('signal_level') or {}
+            ip = item.get('device_ip')
+            nick = item.get('nickname') or ''
+            custom_nick_b64 = item.get('custom_nickname')
+            custom_nick = self._decode_name(custom_nick_b64) if custom_nick_b64 else None
+            conn_types = item.get('connection_type') or []
+            nodes.append(DecoNode(
+                _macaddr=get_mac(item.get('mac', '00:00:00:00:00:00')),
+                _ipaddr=get_ip(ip) if ip else None,
+                role=item.get('role', ''),
+                model=item.get('device_model', ''),
+                hardware_ver=item.get('hardware_ver', ''),
+                software_ver=item.get('software_ver', ''),
+                nickname=nick,
+                custom_nickname=custom_nick,
+                group_status=item.get('group_status'),
+                inet_status=item.get('inet_status'),
+                inet_error_msg=item.get('inet_error_msg'),
+                parent_device_id=item.get('parent_device_id'),
+                device_id=item.get('device_id'),
+                signal_2g=sig.get('band2_4'),
+                signal_5g=sig.get('band5'),
+                signal_6g=sig.get('band6'),
+                connection_type=conn_types[0] if conn_types else None,
+                backhaul_speed=item.get('backhual_speed'),
+            ))
+        return nodes
+
+    def get_clients_per_deco(self, decos: list[DecoNode] | None = None) -> list[Device]:
+        """Return all online clients with deco_mac populated.
+
+        Calls client_list once per Deco (firmware doesn't populate access_host
+        with per-node attribution on newer Deco models, so per-Deco queries are
+        the only reliable mapping).
+        """
+        if decos is None:
+            decos = self.get_decos()
+        seen: dict[str, Device] = {}
+        for deco in decos:
+            data = self.request(
+                'admin/client?form=client_list',
+                dumps({"operation": "read",
+                       "params": {"device_mac": deco.macaddr}}),
+            ).get('client_list', [])
+            for item in data:
+                if not item.get('online'):
+                    continue
+                mac_str = item.get('mac') or '00:00:00:00:00:00'
+                if mac_str in seen:
+                    # Already attributed to another deco — skip duplicates
+                    continue
+                conn = self._map_wire_type(item)
+                device = Device(conn,
+                                get_mac(mac_str),
+                                get_ip(item.get('ip', '0.0.0.0')),
+                                self._decode_name(item.get('name', '')))
+                device.down_speed = item.get('down_speed')
+                device.up_speed = item.get('up_speed')
+                device.deco_mac = deco.macaddr
+                device.wire_type = item.get('wire_type')
+                device.interface = item.get('interface')
+                seen[mac_str] = device
+        return list(seen.values())
 
     def authorize(self) -> None:
         self._retry_request(super().authorize)

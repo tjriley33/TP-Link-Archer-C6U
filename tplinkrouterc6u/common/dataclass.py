@@ -14,6 +14,56 @@ class Firmware:
 
 
 @dataclass
+class DecoNode:
+    """A node in a TP-Link Deco mesh.
+
+    On a single-Deco setup, role is always "master".
+    Signal levels are firmware-reported strings ("0".."4"); "0" on the master
+    means "no parent" rather than "no signal".
+    """
+    _macaddr: EUI48
+    _ipaddr: IPv4Address | None
+    role: str
+    model: str
+    hardware_ver: str
+    software_ver: str
+    nickname: str
+    custom_nickname: str | None = None
+    group_status: str | None = None
+    inet_status: str | None = None
+    inet_error_msg: str | None = None
+    parent_device_id: str | None = None
+    device_id: str | None = None
+    signal_2g: str | None = None
+    signal_5g: str | None = None
+    signal_6g: str | None = None
+    connection_type: str | None = None
+    backhaul_speed: str | None = None
+
+    @property
+    def macaddr(self) -> str:
+        return str(self._macaddr)
+
+    @property
+    def macaddress(self) -> EUI48:
+        return self._macaddr
+
+    @property
+    def ipaddr(self) -> str | None:
+        return str(self._ipaddr) if self._ipaddr else None
+
+    @property
+    def ipaddress(self) -> IPv4Address | None:
+        return self._ipaddr
+
+    @property
+    def is_online(self) -> bool:
+        if self.role == 'master':
+            return self.inet_status == 'online'
+        return self.group_status == 'connected'
+
+
+@dataclass
 class Device:
     type: Connection
     _macaddr: EUI48
@@ -29,6 +79,9 @@ class Device:
     traffic_usage: int | None = None
     signal: int | None = None
     active: bool = True
+    deco_mac: str | None = None
+    wire_type: str | None = None
+    interface: str | None = None
 
     @property
     def macaddr(self):

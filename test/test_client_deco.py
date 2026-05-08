@@ -8,6 +8,7 @@ from tplinkrouterc6u import (
     Firmware,
     Status,
     Device,
+    DecoNode,
     IPv4Status,
     LTEStatus,
 )
@@ -799,6 +800,138 @@ class TestTPLinkDecoClient(TestCase):
         self.assertEqual(result.lan_macaddr, '44-E1-52-8C-40-37')
         self.assertEqual(result.lan_ipv4_ipaddr, '192.168.68.1')
         self.assertEqual(result.lan_ipv4_netmask, '255.255.255.0')
+
+
+class TestTPLinkDecoMesh(TestCase):
+    """Tests for the multi-Deco get_decos / get_clients_per_deco methods."""
+
+    DEVICE_LIST = '''
+{"result": {"device_list": [
+    {"role": "master", "mac": "E0-D3-62-87-58-DA", "device_ip": "192.168.68.1",
+     "device_model": "BE11000", "hardware_ver": "2.0",
+     "software_ver": "1.2.10 Build 20251229", "nickname": "Kitchen",
+     "group_status": "connected", "inet_status": "online", "inet_error_msg": "well",
+     "device_id": "MASTER_ID", "signal_level": {"band2_4": "0", "band5": "0", "band6": "0"}},
+    {"role": "slave", "mac": "E0-D3-62-87-5B-B6", "device_ip": "192.168.71.250",
+     "device_model": "BE11000", "hardware_ver": "2.0",
+     "software_ver": "1.2.10 Build 20251229", "nickname": "basement",
+     "group_status": "connected", "inet_status": "online", "inet_error_msg": "well",
+     "parent_device_id": "MASTER_ID", "device_id": "SLAVE1_ID",
+     "signal_level": {"band2_4": "3", "band5": "3", "band6": "3"},
+     "connection_type": ["wired"], "backhual_speed": "1000"},
+    {"role": "slave", "mac": "E0-D3-62-87-4F-E0", "device_ip": "192.168.71.249",
+     "device_model": "BE11000", "hardware_ver": "2.0",
+     "software_ver": "1.2.10 Build 20251229", "nickname": "Shed",
+     "custom_nickname": "U2hlZA==",
+     "group_status": "connected", "inet_status": "online", "inet_error_msg": "well",
+     "parent_device_id": "MASTER_ID", "device_id": "SLAVE2_ID",
+     "signal_level": {"band2_4": "3", "band5": "3", "band6": "3"},
+     "connection_type": ["wired"], "backhual_speed": "1000"}
+]}, "error_code": 0}
+'''
+
+    @staticmethod
+    def _per_deco_clients(deco_mac: str) -> str:
+        # Each Deco returns a distinct client to verify attribution.
+        if deco_mac == 'E0-D3-62-87-58-DA':
+            return ('{"result": {"client_list": ['
+                    '{"mac": "AA:AA:AA:AA:AA:01", "ip": "192.168.68.10", "name": "S2l0Y2hlbkE=",'
+                    ' "wire_type": "wireless", "interface": "main", "connection_type": "band5",'
+                    ' "online": true, "down_speed": 1, "up_speed": 1}'
+                    ']}, "error_code": 0}')
+        if deco_mac == 'E0-D3-62-87-5B-B6':
+            return ('{"result": {"client_list": ['
+                    '{"mac": "AA:AA:AA:AA:AA:02", "ip": "192.168.68.11", "name": "QmFzZW1lbnRB",'
+                    ' "wire_type": "wireless", "interface": "main", "connection_type": "band2_4",'
+                    ' "online": true, "down_speed": 2, "up_speed": 2}'
+                    ']}, "error_code": 0}')
+        if deco_mac == 'E0-D3-62-87-4F-E0':
+            return ('{"result": {"client_list": ['
+                    '{"mac": "AA:AA:AA:AA:AA:03", "ip": "192.168.68.12", "name": "U2hlZEE=",'
+                    ' "wire_type": "wired", "interface": "main", "connection_type": "wired",'
+                    ' "online": true, "down_speed": 3, "up_speed": 3},'
+                    '{"mac": "AA:AA:AA:AA:AA:04", "ip": "192.168.68.13", "name": "T2ZmbGluZQ==",'
+                    ' "wire_type": "wired", "interface": "main", "connection_type": "wired",'
+                    ' "online": false, "down_speed": 0, "up_speed": 0}'
+                    ']}, "error_code": 0}')
+        return '{"result": {"client_list": []}, "error_code": 0}'
+
+    def _make_client(self):
+        outer = self
+
+        class TPLinkRouterTest(TPLinkDecoClient):
+            def request(self, path, data, ignore_response=False, ignore_errors=False):
+                if path == 'admin/device?form=device_list':
+                    return loads(outer.DEVICE_LIST)['result']
+                if path == 'admin/client?form=client_list':
+                    payload = loads(data)
+                    deco_mac = payload['params']['device_mac']
+                    return loads(outer._per_deco_clients(deco_mac))['result']
+                raise AssertionError(f'unexpected path: {path}')
+
+        return TPLinkRouterTest('', '')
+
+    def test_get_decos_returns_all_nodes(self):
+        decos = self._make_client().get_decos()
+        self.assertEqual(len(decos), 3)
+        master = next(d for d in decos if d.role == 'master')
+        self.assertIsInstance(master, DecoNode)
+        self.assertEqual(master.macaddr, 'E0-D3-62-87-58-DA')
+        self.assertEqual(master.ipaddr, '192.168.68.1')
+        self.assertEqual(master.model, 'BE11000')
+        self.assertEqual(master.nickname, 'Kitchen')
+        self.assertTrue(master.is_online)
+        self.assertEqual(master.signal_5g, '0')
+
+        slaves = sorted([d for d in decos if d.role == 'slave'],
+                        key=lambda d: d.nickname)
+        self.assertEqual(slaves[0].nickname, 'Shed')
+        self.assertEqual(slaves[0].custom_nickname, 'Shed')  # decoded
+        self.assertEqual(slaves[0].parent_device_id, 'MASTER_ID')
+        self.assertEqual(slaves[0].connection_type, 'wired')
+        self.assertTrue(slaves[0].is_online)
+        self.assertEqual(slaves[1].nickname, 'basement')
+
+    def test_get_clients_per_deco_attributes_correctly(self):
+        client = self._make_client()
+        clients = client.get_clients_per_deco()
+        # 3 online clients across 3 decos; one offline client filtered out.
+        self.assertEqual(len(clients), 3)
+        by_mac = {c.macaddr: c for c in clients}
+
+        c1 = by_mac['AA-AA-AA-AA-AA-01']
+        self.assertEqual(c1.deco_mac, 'E0-D3-62-87-58-DA')
+        self.assertEqual(c1.hostname, 'KitchenA')
+        self.assertEqual(c1.wire_type, 'wireless')
+        self.assertEqual(c1.interface, 'main')
+        self.assertEqual(c1.type, Connection.HOST_5G)
+
+        c2 = by_mac['AA-AA-AA-AA-AA-02']
+        self.assertEqual(c2.deco_mac, 'E0-D3-62-87-5B-B6')
+        self.assertEqual(c2.type, Connection.HOST_2G)
+
+        c3 = by_mac['AA-AA-AA-AA-AA-03']
+        self.assertEqual(c3.deco_mac, 'E0-D3-62-87-4F-E0')
+        self.assertEqual(c3.wire_type, 'wired')
+        self.assertEqual(c3.type, Connection.WIRED)
+
+    def test_get_clients_per_deco_dedupes_roaming_clients(self):
+        """If a client appears under two decos (roam during scan),
+        keep the first attribution and don't double-count."""
+        client = self._make_client()
+        # Override to make AA:AA:AA:AA:AA:01 appear under all three decos
+        original_request = client.request
+
+        def request(path, data, ignore_response=False, ignore_errors=False):
+            if path == 'admin/client?form=client_list':
+                return {"client_list": [{"mac": "AA:AA:AA:AA:AA:01", "ip": "192.168.68.10",
+                                          "name": "Um9hbWVy", "wire_type": "wireless",
+                                          "interface": "main", "connection_type": "band5",
+                                          "online": True, "down_speed": 1, "up_speed": 1}]}
+            return original_request(path, data, ignore_response, ignore_errors)
+        client.request = request
+        clients = client.get_clients_per_deco()
+        self.assertEqual(len(clients), 1)
 
 
 if __name__ == '__main__':
